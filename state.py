@@ -49,11 +49,13 @@ def load():
 
 
 def save(acct, market_open, positions, new_trades, paused=None, pause_note=None, real=None, real_ref_prices=None,
-         decisions=None, peaks=None, desk=None, desk_log=None, desk_alerts=None):
+         decisions=None, peaks=None, desk=None, desk_log=None, desk_alerts=None, extra=None):
     data = load()
+    # Desk bookkeeping kept between runs: kill switch, equity high, signed plans, audit log head.
+    data.update(extra or {})
 
     # Trading desk: the latest cycle's per-agent verdicts, each agent's running record, and the
-    # alerts where the Head of Desk wants a person to look.
+    # alerts where EXECUTOR wants a person to look.
     if desk is not None:
         data["desk"] = desk
     if desk_log:

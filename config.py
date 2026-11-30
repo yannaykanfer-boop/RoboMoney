@@ -114,8 +114,48 @@ NEWS_MAX_HOLD_DAYS = int(os.getenv("NEWS_MAX_HOLD_DAYS", "3"))        # sell aft
 TRAIL_ACTIVATE_PCT = float(os.getenv("TRAIL_ACTIVATE_PCT", "3"))      # ...or, once up this much,
 TRAIL_PCT = float(os.getenv("TRAIL_PCT", "3"))                        # if it falls this much from its high
 
+# ---------------- Operator limits (the six-agent desk's risk rules) ----------------
+# These have NO defaults on purpose: the desk never guesses a limit. If one is missing, the bot
+# refuses to start and names it (see validate()), and RISK blocks every buy.
+def _opt_float(name):
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    return float(raw)
+
+
+MAX_POSITION_PCT = _opt_float("MAX_POSITION_PCT")   # one stock, at cost + new buy, as % of the bot's equity
+MAX_EXPOSURE_PCT = _opt_float("MAX_EXPOSURE_PCT")   # all stocks together, as % of the bot's equity
+DAILY_LOSS_LIMIT = _opt_float("DAILY_LOSS_LIMIT")   # dollars lost since the day's first run -> kill switch
+MAX_DRAWDOWN_PCT = _opt_float("MAX_DRAWDOWN_PCT")   # % below the bot's highest equity -> kill switch
+DATA_AGE_LIMIT = _opt_float("DATA_AGE_LIMIT")       # minutes: older price data can't back a buy
+TRADING_HOURS = os.getenv("TRADING_HOURS") or None  # "HH:MM-HH:MM", New York time, e.g. "09:45-15:45"
+OPERATOR_LIMITS = ("MAX_POSITION_PCT", "MAX_EXPOSURE_PCT", "DAILY_LOSS_LIMIT", "MAX_DRAWDOWN_PCT",
+                   "DATA_AGE_LIMIT", "TRADING_HOURS")
+# An estimate shown in every trade plan, not a limit: price slippage per fill on a market order.
+EST_SLIPPAGE_PCT = float(os.getenv("EST_SLIPPAGE_PCT", "0.05"))
+
+
+def missing_limits():
+    """Names of operator limits that aren't set."""
+    return [name for name in OPERATOR_LIMITS if globals().get(name) is None]
+
+
+def trading_hours():
+    """TRADING_HOURS as (start, end) minutes after midnight, New York time. None if unset or invalid."""
+    try:
+        start, end = (part.strip() for part in TRADING_HOURS.split("-"))
+        mins = [int(h) * 60 + int(m) for h, m in (x.split(":") for x in (start, end))]
+    except (AttributeError, ValueError):
+        return None
+    if not 0 <= mins[0] < mins[1] <= 24 * 60:
+        return None
+    return mins[0], mins[1]
+
+
 LOG_FILE = "trading_bot.log"
 STATE_FILE = "state.json"
+AUDIT_DIR = os.getenv("AUDIT_DIR", "")  # LOGGER's files; empty = an "audit" folder next to STATE_FILE
 
 
 def validate():
@@ -134,6 +174,21 @@ def validate():
         )
     if STRATEGY not in ("trend", "meanrev", "daily", "openclose", "ict", "news"):
         problems.append("STRATEGY must be 'trend', 'meanrev', 'daily', 'openclose', 'ict' or 'news'.")
+    missing = missing_limits()
+    if missing:
+        problems.append(f"Operator limits not set: {', '.join(missing)}. The desk never guesses a limit; "
+                        "set each one in .env (or the workflow's env block).")
+    if TRADING_HOURS and trading_hours() is None:
+        problems.append(f"TRADING_HOURS '{TRADING_HOURS}' isn't valid. Use HH:MM-HH:MM in New York time, "
+                        "e.g. 09:45-15:45.")
+    for name in ("MAX_POSITION_PCT", "MAX_EXPOSURE_PCT", "MAX_DRAWDOWN_PCT"):
+        val = globals().get(name)
+        if val is not None and not 0 < val <= 100:
+            problems.append(f"{name} must be between 0 and 100.")
+    for name in ("DAILY_LOSS_LIMIT", "DATA_AGE_LIMIT"):
+        val = globals().get(name)
+        if val is not None and val <= 0:
+            problems.append(f"{name} must be positive.")
     if not 0 < KELLY_FRACTION <= 1:
         problems.append("KELLY_FRACTION must be between 0 and 1 (0.25 = quarter Kelly is recommended).")
     return problems

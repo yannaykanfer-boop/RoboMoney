@@ -44,8 +44,17 @@ class Broker:
         # "id" is Alpaca's article ID. One article that mentions several tickers comes
         # back with the same ID for each of them, which is how the bot spots "same story".
         out = [{"id": getattr(a, "id", None), "t": a.created_at.timestamp(), "headline": a.headline or "",
-                "summary": a.summary or "", "source": a.source} for a in articles]
+                "summary": a.summary or "", "source": a.source, "url": getattr(a, "url", None) or None}
+               for a in articles]
         return sorted(news.dedupe(out), key=lambda a: a["t"])
+
+    def data_time(self, symbol):
+        """When the newest price bar fetched for `symbol` this run started (epoch seconds), or None."""
+        return getattr(self, "_bar_times", {}).get(symbol)
+
+    def _saw(self, symbol, rows):
+        if rows:
+            self.__dict__.setdefault("_bar_times", {})[symbol] = max(b.timestamp.timestamp() for b in rows)
 
     def account_summary(self):
         acct = self.trading.get_account()
@@ -89,6 +98,7 @@ class Broker:
             sort=Sort.DESC,
         )
         rows = self.data.get_stock_bars(req).data.get(symbol, [])
+        self._saw(symbol, rows)
         return [
             {"open": float(b.open), "high": float(b.high), "low": float(b.low), "close": float(b.close), "t": b.timestamp}
             for b in reversed(rows)
@@ -153,6 +163,7 @@ class Broker:
             start=datetime.now(timezone.utc) - timedelta(days=days),
         )
         rows = self.data.get_stock_bars(req).data.get(symbol, [])
+        self._saw(symbol, rows)
         return [(float(b.open), float(b.close)) for b in rows]
 
     def get_position(self, symbol):
@@ -184,6 +195,7 @@ class Broker:
         )
         bars = self.data.get_stock_bars(req)
         rows = bars.data.get(symbol, [])
+        self._saw(symbol, rows)
         return [float(b.close) for b in reversed(rows)]
 
     def buy_notional(self, symbol, dollars):

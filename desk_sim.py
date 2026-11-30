@@ -1,7 +1,7 @@
 """Trading desk sim: replays past prices and headlines through the real bot, agents and all.
 
 Unlike news_backtest.py (which re-implements the rules in a simplified loop), this drives the live
-code itself: bot.run_cycle with every agent, the Head of Desk, Kelly sizing, the exposure cap,
+code itself: bot.run_cycle with all six agents, Kelly sizing, the exposure cap,
 cooldowns, daily limits and the circuit breaker. Only the broker and the clock are simulated. It
 never touches your account and never places an order.
 
@@ -12,7 +12,7 @@ never touches your account and never places an order.
 
 Run:
   python desk_sim.py --days 90              download real history (needs Alpaca keys in .env)
-  python desk_sim.py --days 90 --compare    also run with CRASH off, to see what CRASH changes
+  python desk_sim.py --days 90 --compare    also run with SKEPTIC's crash check off, to see what it changes
   python desk_sim.py --synthetic            made-up data, no keys: checks the plumbing, NOT the strategy
   python desk_sim.py --save-data h.json     keep the download;  --data h.json  to replay it offline
 """
@@ -67,6 +67,9 @@ def apply_settings(env):
             old.update(STAKES=config.STAKES, SYMBOLS=config.SYMBOLS)
             config.STAKES = config._parse_stakes(v, 100.0)
             config.SYMBOLS = list(config.STAKES)
+        elif k in config.OPERATOR_LIMITS:
+            old[k] = getattr(config, k)
+            setattr(config, k, v if k == "TRADING_HOURS" else float(v))
         elif k == "STRATEGY":
             old[k] = config.STRATEGY
             config.STRATEGY = v.strip().lower()
@@ -101,6 +104,11 @@ class SimBroker:
 
     def is_market_open(self):
         return True
+
+    def data_time(self, sym):
+        """End time of the newest bar the bot can see (never in the future)."""
+        i = self._i(sym)
+        return self.bars[sym][i][0] if i >= 0 else None
 
     def minutes_to_close(self):
         ny = datetime.fromtimestamp(self.clock.t, NY)
@@ -251,7 +259,7 @@ def run(bars, articles, step_bars=3, crash_pct=None):
     if config.STRATEGY not in SIM_STRATEGIES:
         raise SystemExit(f"The sim supports these strategies: {', '.join(SIM_STRATEGIES)}.")
     old_crash = config.CRASH_BLOCK_PCT
-    old_state = config.STATE_FILE
+    old_state, old_audit = config.STATE_FILE, config.AUDIT_DIR
     if crash_pct is not None:
         config.CRASH_BLOCK_PCT = crash_pct
     clock = Clock()
@@ -260,10 +268,11 @@ def run(bars, articles, step_bars=3, crash_pct=None):
     log.propagate = False                      # the desk's own record is the report; keep the console quiet
     tmp = tempfile.mkdtemp()
     config.STATE_FILE = os.path.join(tmp, "state.json")
+    config.AUDIT_DIR = os.path.join(tmp, "audit")         # the sim's LOGGER writes here, never to the real log
     times = sorted({t for rows in bars.values() for t, _ in rows})
     verdicts, alerts, paused_at, equity = [], [], None, []
 
-    real_alert = desk.HeadOfDesk.alert
+    real_alert = desk.Executor.alert
 
     def spy_alert(self, symbol, message, level="warn"):
         real_alert(self, symbol, message, level)
@@ -273,7 +282,7 @@ def run(bars, articles, step_bars=3, crash_pct=None):
         with mock.patch("time.time", lambda: clock.t), \
              mock.patch.object(bot, "datetime", _sim_datetime(clock)), \
              mock.patch.object(bot.real_portfolio, "update", lambda *a: (None, None)), \
-             mock.patch.object(desk.HeadOfDesk, "alert", spy_alert):
+             mock.patch.object(desk.Executor, "alert", spy_alert):
             for k, t in enumerate(times):
                 if k % step_bars:
                     continue
@@ -290,7 +299,7 @@ def run(bars, articles, step_bars=3, crash_pct=None):
                         verdicts.extend(dict(v, symbol=sym, t=t) for v in r["verdicts"])
     finally:
         config.CRASH_BLOCK_PCT = old_crash
-        config.STATE_FILE = old_state
+        config.STATE_FILE, config.AUDIT_DIR = old_state, old_audit
 
     last = {s: rows[-1][1] for s, rows in bars.items() if rows}
     clock.t = max(times) if times else 0
@@ -320,11 +329,11 @@ SCORE = re.compile(r"news score ([+-]?\d+\.\d+) from (\d+) article")
 
 
 def why_search(verdicts):
-    """Per stock, from SEARCH's own notes: best news score seen, how often it reached the buy line,
-    and what SEARCH said at those moments. Answers "why didn't it trade?"."""
+    """Per stock, from ANALYST's own notes: best news score seen, how often it reached the buy line,
+    and what ANALYST said at those moments. Answers "why didn't it trade?"."""
     out = {}
     for v in verdicts:
-        if v["agent"] != "search":
+        if v["agent"] != "analyst":
             continue
         m = SCORE.search(v.get("note", ""))
         if not m:
@@ -352,7 +361,7 @@ def summarize(res, bars):
         a = agents.setdefault(v["agent"], {"calls": 0, "by": {}})
         a["calls"] += 1
         key = v.get("tag") or v["action"]
-        if v["agent"] == "desk":
+        if v["agent"] == "executor":
             key = ("approved " if v["action"] == "approve" else "blocked ") + \
                   ("buy" if "buy" in v.get("note", "") else "sell")
         a["by"][key] = a["by"].get(key, 0) + 1
@@ -364,8 +373,8 @@ def summarize(res, bars):
 
 # ---------------- report ----------------
 
-AGENT_ORDER = [("search", "SEARCH"), ("exit", "EXIT"), ("risk", "RISK"), ("crash", "CRASH"),
-               ("sizer", "SIZER"), ("desk", "HEAD OF DESK")]
+AGENT_ORDER = [("scout", "SCOUT"), ("analyst", "ANALYST"), ("skeptic", "SKEPTIC"), ("risk", "RISK"),
+               ("executor", "EXECUTOR")]
 
 
 def _day(t):
@@ -390,13 +399,13 @@ def report(s, bars, title):
     for key, name in AGENT_ORDER:
         a = s["agents"].get(key)
         if not a:
-            note = "turned off" if key == "crash" and config.CRASH_BLOCK_PCT <= 0 else "never needed"
+            note = "never needed"
             lines.append(f"    {name:<13} {note}")
             continue
         by = ", ".join(f"{k} {n}" for k, n in sorted(a["by"].items(), key=lambda kv: -kv[1]))
         lines.append(f"    {name:<13} {a['calls']:>6,}  {by}")
     if s.get("why"):
-        lines += ["", f"  Why SEARCH did or didn't buy (buy line: news score +{config.NEWS_BUY_THRESHOLD:.2f}):"]
+        lines += ["", f"  Why ANALYST did or didn't buy (buy line: news score +{config.NEWS_BUY_THRESHOLD:.2f}):"]
         for sym in config.SYMBOLS:
             w = s["why"].get(sym)
             if not w:
@@ -524,7 +533,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--days", type=int, default=90)
     p.add_argument("--step", type=int, default=3, help="check every N five-minute bars (3 = every 15 min)")
-    p.add_argument("--compare", action="store_true", help="also run with CRASH off and show the difference")
+    p.add_argument("--compare", action="store_true", help="also run with SKEPTIC's crash check off and show the difference")
     p.add_argument("--variant", action="append", default=[], metavar="'LABEL|KEY=VALUE;KEY=VALUE'",
                    help="also run with these settings changed, e.g. 'Lower line|NEWS_BUY_THRESHOLD=0.25'")
     p.add_argument("--synthetic", action="store_true", help="made-up data (no keys); tests the plumbing only")
@@ -579,13 +588,13 @@ def main():
     print()
     print(report(runs[0]["summary"], {s: bars[s] for s in config.SYMBOLS if s in bars}, f"TRADING DESK SIM · {source}"))
     if args.compare:
-        runs.append(run_variant("Live settings, CRASH off", {}, bars, articles, args.step, crash_pct=0))
+        runs.append(run_variant("Live settings, crash check off", {}, bars, articles, args.step, crash_pct=0))
         s, s0 = runs[0]["summary"], runs[-1]["summary"]
         print()
-        print("WITH CRASH OFF (same data, same everything else):")
-        print(f"  Bot: ${s0['pnl']:+.2f}  vs  ${s['pnl']:+.2f} with CRASH on  →  CRASH changed P/L by "
+        print("WITH THE CRASH CHECK OFF (same data, same everything else):")
+        print(f"  Bot: ${s0['pnl']:+.2f}  vs  ${s['pnl']:+.2f} with it on  →  the crash check changed P/L by "
               f"${s['pnl'] - s0['pnl']:+.2f}")
-        print(f"  Buys: {s0['buys']} without CRASH, {s['buys']} with it. "
+        print(f"  Buys: {s0['buys']} without the crash check, {s['buys']} with it. "
               f"Closed trades won: {s0['wins']}/{s0['round_trips']} vs {s['wins']}/{s['round_trips']}.")
     for label, env in variants:
         missing = [x for x in config._parse_stakes(env.get("STAKES", ""), 0) if not bars.get(x)]

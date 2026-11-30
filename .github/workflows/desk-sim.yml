@@ -17,6 +17,8 @@ on:
     paths:
       - agents.py
       - desk.py
+      - plan.py
+      - audit.py
       - bot.py
       - news.py
       - exits.py

@@ -239,7 +239,7 @@
     <div id="p-desk" hidden>
       <div class="alerts" id="desk-alerts" hidden></div>
       <table class="desk"><thead><tr><th>Agent</th><th>Latest call</th><th class="r">Record</th></tr></thead><tbody id="desk"></tbody></table>
-      <div class="desk-note">Each agent does one job and explains itself. The Head of Desk reviews every buy before it reaches the broker, never places orders itself, and never blocks a protective sell. Not on this desk: WHALE (no clean free data for stocks) and SHILL (needs paid social-media APIs).</div>
+      <div class="desk-note">Six agents, one job each, in this order: SCOUT finds it, ANALYST writes the plan, SKEPTIC tries to kill it, RISK sizes it, EXECUTOR checks every approval and sends the order exactly as signed, LOGGER writes it all down. No agent approves its own work, and a protective sell is never blocked. They are rule-based code, not AI, and none of them can promise a profit.</div>
     </div>
     <div id="p-fills" hidden>
       <table class="fills"><thead><tr><th>Stock</th><th>Side</th><th class="r">Size</th><th class="r">P&amp;L</th></tr></thead><tbody id="fills"></tbody></table>
@@ -725,14 +725,13 @@
     }
   }
 
-  // Trading desk: one row per agent with its latest call and its record, plus Head of Desk alerts.
+  // Trading desk: one row per agent with its latest call and its record, plus EXECUTOR's alerts.
   const AGENTS = [
-    ['search', 'SEARCH', 'finds the trade idea'],
-    ['exit', 'EXIT', 'stop-loss, trailing stop, time limit'],
-    ['risk', 'RISK', 'window, cooldown, daily limit'],
-    ['crash', 'CRASH', 'won\u2019t buy a falling stock'],
-    ['sizer', 'SIZER', 'how many dollars'],
-    ['desk', 'HEAD OF DESK', 'final check, never trades'],
+    ['scout', 'SCOUT', 'watches price & news, never recommends'],
+    ['analyst', 'ANALYST', 'writes the plan, watches exits'],
+    ['skeptic', 'SKEPTIC', 'tries to reject every buy'],
+    ['risk', 'RISK', 'limits & size, never sizes up'],
+    ['executor', 'EXECUTOR', 'checks approvals, sends the order'],
   ];
   function renderDesk(d){
     const log = d.desk_log || [], day = 86400, now = Date.now() / 1000;
@@ -742,16 +741,24 @@
       const recent = mine.filter(e => now - e.t < 7 * day);
       const vetoes = recent.filter(e => e.action === 'veto').length;
       const said = lastE ? `<span class="when">${ago(lastE.t)}</span><b class="num">${esc(lastE.symbol)}</b> <span class="${lastE.action === 'veto' ? 'amber' : lastE.action === 'sell' ? 'down' : lastE.action === 'buy' || lastE.action === 'approve' ? 'up' : 'dim'}">${esc(lastE.action)}</span> <span class="dim">${esc(lastE.note || '')}</span>`
-        : `<span class="dim">${key === 'crash' && d.crash_block_pct === 0 ? 'turned off (CRASH_BLOCK_PCT=0)' : 'nothing to say yet'}</span>`;
+        : `<span class="dim">nothing to say yet</span>`;
       return `<tr><td><span class="who">${name}</span><span class="role">${role}</span></td><td>${said}</td>
         <td class="n r">${recent.length}<span class="role">${vetoes ? `<span class="amber">${vetoes} veto${vetoes === 1 ? '' : 'es'}</span>` : 'calls · 7d'}</span></td></tr>`;
-    }).join('');
+    }).join('') + (() => {
+      // LOGGER keeps the audit log (audit/ in the repo); its newest entry number is in state.json.
+      const h = d.audit_head, k = d.kill_switch;
+      const said = k ? `<b class="down">KILL SWITCH ON</b> <span class="dim">${esc(k.reason || '')} · new buys blocked until you reset it</span>`
+        : h ? `<span class="dim">every signal, plan, approval, order and broker call is written down; nothing can be edited afterwards</span>`
+        : `<span class="dim">nothing logged yet</span>`;
+      return `<tr><td><span class="who">LOGGER</span><span class="role">tamper-evident audit log</span></td><td>${said}</td>
+        <td class="n r">${h ? h.seq.toLocaleString() : 0}<span class="role">entries</span></td></tr>`;
+    })();
     const alerts = (d.desk_alerts || []).filter(a => now - a.t < 3 * day).reverse().slice(0, 6);
     $('desk-alerts').hidden = !alerts.length;
     $('desk-alerts').innerHTML = alerts.map(a => `<div class="alert"><b class="${a.level === 'error' ? 'down' : a.level === 'info' ? 'dim' : 'amber'}">⚑ ${esc(a.symbol || 'DESK')}</b><span><span class="when">${ago(a.t)}</span>${esc(a.message)}</span></div>`).join('');
     const urgent = alerts.filter(a => a.level !== 'info' && now - a.t < day).length;
     $('desk-mark').textContent = urgent ? '⚑' : '';
-    $('desk-mark').title = urgent ? `${urgent} alert${urgent === 1 ? '' : 's'} from the Head of Desk today` : '';
+    $('desk-mark').title = urgent ? `${urgent} alert${urgent === 1 ? '' : 's'} from the desk today` : '';
   }
 
   const pick = (host, fn) => $(host).addEventListener('click', e => {

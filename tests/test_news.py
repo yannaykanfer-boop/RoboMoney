@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config  # noqa: E402
+from desk_limits import open_limits  # noqa: E402
 import news  # noqa: E402
 
 NOW = 1_800_000_000
@@ -118,6 +119,7 @@ class FakeBroker:
 
     def is_market_open(self): return True
     def account_summary(self): return {"equity": 1000.0, "cash": 1000.0, "buying_power": 1000.0, "paper": True}
+    def data_time(self, s): return time.time() - 60
     def recent_closes(self, s, lookback=30): return self.closes[s]
     def recent_news(self, s, hours=24): return self.articles[s]
     def get_position_qty(self, s): return self.qty.get(s, 0.0)
@@ -149,7 +151,8 @@ class CycleTest(unittest.TestCase):
                 closes={"AAPL": [200, 200.5], "NVDA": [100, 104], "QQQ": [500, 501]},
                 articles={"AAPL": good, "NVDA": [dict(a, headline=a["headline"].replace("AAPL", "NVDA")) for a in good],
                           "QQQ": []})
-            bot.run_cycle(b, logging.getLogger("test"))
+            with open_limits():
+                bot.run_cycle(b, logging.getLogger("test"))
             self.assertEqual(b.orders, [("BUY", "AAPL", 25.0)])
   # NVDA already ran 4% = priced in; QQQ no news
         finally:
@@ -170,7 +173,8 @@ class CycleTest(unittest.TestCase):
             config.TOTAL_BUDGET, config.MAX_TOTAL_EXPOSURE_PCT = 1000.0, 6   # $60 cap
             b = FakeBroker(closes={s: [100, 100.2] for s in config.SYMBOLS},
                            articles={s: good(s) for s in config.SYMBOLS})
-            bot.run_cycle(b, logging.getLogger("test"))
+            with open_limits():
+                bot.run_cycle(b, logging.getLogger("test"))
             self.assertEqual([o[2] for o in b.orders], [25.0, 25.0, 10.0])  # 4th gets nothing
             import json
             decs = json.load(open(config.STATE_FILE))["decisions"]

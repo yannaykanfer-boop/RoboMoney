@@ -26,6 +26,15 @@ class SettingsTests(unittest.TestCase):
             desk_sim.restore_settings(old)
         self.assertEqual(before, (config.STAKES, config.SYMBOLS, config.MAX_TRADES_PER_DAY, config.COOLDOWN_MINUTES))
 
+    def test_operator_limits_come_from_the_workflow(self):
+        env = desk_sim.live_settings()
+        self.assertEqual([k for k in config.OPERATOR_LIMITS if k not in env], [])   # all six are set
+        old = desk_sim.apply_settings({"DAILY_LOSS_LIMIT": "20", "TRADING_HOURS": "09:45-15:45"})
+        try:
+            self.assertEqual((config.DAILY_LOSS_LIMIT, config.TRADING_HOURS), (20.0, "09:45-15:45"))
+        finally:
+            desk_sim.restore_settings(old)
+
 
 class SimBrokerTests(unittest.TestCase):
     def setUp(self):
@@ -103,10 +112,11 @@ class EndToEndTests(unittest.TestCase):
             res = desk_sim.run(bars, articles, step_bars=3)
             s = desk_sim.summarize(res, bars)
             self.assertGreater(s["checks"], 100)
-            self.assertIn("search", s["agents"])
-            self.assertEqual(s["agents"]["search"]["calls"], s["checks"] * len(config.SYMBOLS))
+            self.assertIn("scout", s["agents"])
+            self.assertEqual(s["agents"]["scout"]["calls"], s["checks"] * len(config.SYMBOLS))
+            self.assertEqual(s["agents"]["analyst"]["by"].get("buy", 0) >= 1, True)
             buys = sum(f["side"] == "BUY" for f in res["fills"])
-            self.assertEqual(s["agents"].get("desk", {}).get("by", {}).get("approved buy", 0), buys)
+            self.assertEqual(s["agents"].get("executor", {}).get("by", {}).get("approved buy", 0), buys)
             self.assertAlmostEqual(s["pnl"], sum(r["pnl"] for r in desk_sim.round_trips(res["fills"], res["open"])), places=6)
             self.assertIn("TRADING DESK SIM", desk_sim.report(s, bars, "TRADING DESK SIM"))
         finally:
@@ -115,7 +125,7 @@ class EndToEndTests(unittest.TestCase):
 
 class WhySearchTests(unittest.TestCase):
     def test_best_score_and_what_happened_at_the_line(self):
-        v = lambda sym, act, note: {"agent": "search", "symbol": sym, "action": act, "note": note}
+        v = lambda sym, act, note: {"agent": "analyst", "symbol": sym, "action": act, "note": note}
         w = desk_sim.why_search([
             v("AAA", "hold", "news score +0.00 from 0 article(s), price +0.10% over window — no actionable signal"),
             v("AAA", "hold", "news score +0.50 from 3 article(s), price +2.00% over window — positive but already priced in"),

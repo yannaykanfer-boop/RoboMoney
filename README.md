@@ -90,30 +90,60 @@ react in milliseconds, and this bot polls every few minutes. Treat it as an
 experiment and paper-trade it for weeks before any real money. Beat
 buy-and-hold first.
 
-## The trading desk (agents)
+## The trading desk (six agents)
 
-Every run, each stock goes past a desk of small "agents". Each one has one job, explains its call,
-and keeps its own record on the dashboard's **Desk** tab. They're plain rule-based functions in
-`agents.py`, not LLMs, and none of them can place an order.
+Every run, each stock goes past six agents, in this order. Each one has one job, explains its call, and
+keeps its own record on the dashboard's **Desk** tab. They're plain rule-based functions (`agents.py`,
+`desk.py`, `audit.py`), not LLMs. Signals come from the strategy code, and nothing here can promise a
+profit.
 
 | Agent | Job |
 |---|---|
-| **SEARCH** | Finds the trade idea: the news score or price signal for your `STRATEGY`. |
-| **EXIT** | Protects open positions: stop-loss, downtrend stop, trailing stop, time limit. Works even while paused. |
-| **RISK** | House rules: trading window, cooldown, daily trade limit, one news story = one bet. |
-| **CRASH** | Won't buy a stock that has fallen `CRASH_BLOCK_PCT` (3%) from its high in the recent price window, for example a spike that collapsed. `0` turns it off. |
-| **SIZER** | How many dollars: fractional Kelly, capped by total exposure (news strategy). |
-| **HEAD OF DESK** | `desk.py`. Reviews every buy before it reaches the broker and never trades itself. |
+| **SCOUT** | Watches price, data age and news. Reports what it sees with timestamps and source links. Never recommends a trade. |
+| **ANALYST** | Checks SCOUT's evidence with your `STRATEGY` and, for a buy, writes the **trade plan**. Also watches open positions against the exit rules (stop-loss, downtrend stop, trailing stop, time limit), even while paused. |
+| **SKEPTIC** | Tries to reject every buy: a missing field, price data older than `DATA_AGE_LIMIT`, no source link, a stock down `CRASH_BLOCK_PCT` from its recent high, or the same news story already behind another bet. A rejected plan can't continue. |
+| **RISK** | Applies the operator's limits: trading hours, kill switch, window, cooldown, daily trade limit. Then it sets the size: Kelly (news strategy), capped by `MAX_POSITION_PCT` and `MAX_EXPOSURE_PCT` of the bot's equity. It can shrink or block a buy but **never make it bigger** than ANALYST asked. |
+| **EXECUTOR** | Builds the order only from a plan signed by ANALYST, SKEPTIC and RISK, without changing the stock, side or size. On a live account it asks you to approve each new plan. It **never blocks a sell**, because stopping a stop-loss would remove the safety net. |
+| **LOGGER** | Writes every signal, source, decision, rejection, approval, broker call, proposed order and result to `audit/YYYY-MM-DD.jsonl` *before* the result is known. |
 
-The Head of Desk keeps its own count of what happened this run instead of trusting the agents. It
-blocks a buy if SEARCH never proposed it, any agent vetoed it, the size is zero or over that
-stock's stake, the stock already traded this run, the daily limit is reached, or the money put into
-stocks (at cost) would go over `TOTAL_BUDGET`. It **never blocks a sell**, because stopping a
-stop-loss would remove the safety net.
+**The trade plan** (`plan.py`) has every field the operator checklist asks for: stock and market, timestamp
+and data freshness, source links, reason, entry, invalidation and exit conditions, maximum position, estimated
+fees and slippage, known risks, evidence against, and required approvals. If any field is empty, the plan is
+**BLOCKED**. Each approving agent signs a fingerprint of the plan as it stood. If anything it signed changes
+afterwards, EXECUTOR refuses the plan. A signed plan stays with its position in `state.json` until the
+position is sold.
 
-It raises an alert (the ⚑ on the Desk tab) only when a person should look: the circuit breaker
-tripped, it had to block something an agent let through, an order failed, or CRASH stopped a buy
-that SEARCH liked.
+**No agent approves its own work.** Each stage is checked by a different agent. EXECUTOR also redoes the
+budget, stake, position and exposure checks itself instead of trusting RISK's math.
+
+**Operator limits** are required, and there are no defaults: the bot refuses to start and names any that are
+missing. They're set in `.github/workflows/trade.yml` (or `.env`):
+
+| Setting | Meaning |
+|---|---|
+| `STAKES` | The stocks it may trade (the markets) and the most per stock |
+| `MAX_POSITION_PCT` | One stock, at cost, as % of the bot's equity |
+| `MAX_EXPOSURE_PCT` | All stocks together, at cost, as % of the bot's equity |
+| `DAILY_LOSS_LIMIT` | Dollars lost in one day → kill switch |
+| `MAX_DRAWDOWN_PCT` | % below the bot's best equity → kill switch |
+| `DATA_AGE_LIMIT` | Minutes. Older price data can't back a buy |
+| `TRADING_HOURS` | `HH:MM-HH:MM` New York time. Buys and non-emergency sells only inside these hours |
+
+The bot's equity is `TOTAL_BUDGET` plus the profit or loss since it started (not the ~$100k paper balance).
+
+**Kill switch:** when the daily loss or drawdown limit is reached, new buys stop, stop-losses keep working, and
+the Desk tab shows ⚑. It stays on until you reset it: **Actions → Trade → Run workflow → tick "reset kill
+switch"** (or `python bot.py --reset-kill-switch`). Look at why it tripped first.
+
+**Audit log:** each line holds the hash of the line before it, so editing, deleting or reordering any earlier
+line breaks the chain. The newest entry number is also kept in `state.json`, so lines cut off the end show
+too. Check it with `python audit.py --verify` (every Trade run does, on its Summary page), or read it with
+`python audit.py --tail 20`. This catches changes to the log. It doesn't stop someone who can rewrite the
+whole repository and its history.
+
+EXECUTOR raises an alert (⚑ on the Desk tab) only when a person should look: the kill switch or circuit
+breaker tripped, it had to block something the other agents let through, an order failed, a data source was
+down, or SKEPTIC stopped a crashing stock ANALYST liked.
 
 Not on this desk: copying "whale" wallets (no clean free equivalent for stocks) and social-media
 hype tracking (needs paid APIs).
@@ -121,13 +151,13 @@ hype tracking (needs paid APIs).
 ### Desk sim
 
 `desk_sim.py` replays past prices and headlines through the **real** bot: the same
-`bot.run_cycle`, every agent, the Head of Desk, Kelly sizing, cooldowns and the circuit breaker.
+`bot.run_cycle`, all six agents, Kelly sizing, cooldowns and the circuit breaker.
 Only the broker and the clock are simulated, and it never places an order. It uses the live
 workflow's settings, checks every 15 minutes of market hours, and reports profit and loss against
 just holding, plus what each agent did.
 
 ```bash
-python desk_sim.py --days 90 --compare   # real history (needs Alpaca keys); also runs with CRASH off
+python desk_sim.py --days 90 --compare   # real history (needs Alpaca keys); also runs with the crash check off
 python desk_sim.py --synthetic           # made-up data, no keys: checks the plumbing only
 ```
 

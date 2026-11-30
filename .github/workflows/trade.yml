@@ -9,7 +9,12 @@ on:
     # which left whole trading days with no runs, so this is less frequent
     # but much more reliable.
     - cron: '7,22,37,52 13-20 * * 1-5'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      reset_kill_switch:
+        description: "Turn the kill switch off (only after you've looked at why it tripped)"
+        type: boolean
+        default: false
 
 concurrency:
   group: trading-bot
@@ -31,6 +36,10 @@ jobs:
 
       - run: pip install -r requirements.txt
 
+      - name: Reset the kill switch (operator)
+        if: ${{ github.event.inputs.reset_kill_switch == 'true' }}
+        run: python bot.py --reset-kill-switch
+
       - name: Run one trading cycle
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
@@ -44,11 +53,27 @@ jobs:
           TREND_BUFFER_PCT: "0.05"
           DOWNTREND_STOP_MIN_LOSS_DOLLARS: "15"
           MAX_OVERALL_LOSS_DOLLARS: "30"
+          # Operator limits for the six-agent desk. The bot refuses to run if any is missing; it
+          # never guesses one. These match the limits the bot already had; change them to yours.
+          #   MAX_POSITION_PCT  one stock, at cost, as % of the bot's equity (QQQ's stake is ~33%)
+          #   MAX_EXPOSURE_PCT  all stocks together, at cost, as % of the bot's equity
+          #   DAILY_LOSS_LIMIT  dollars lost in one day -> kill switch
+          #   MAX_DRAWDOWN_PCT  % below the bot's best equity -> kill switch (3% is about $29)
+          #   DATA_AGE_LIMIT    minutes; older price data can't back a buy
+          #   TRADING_HOURS     New York time; buys and non-emergency sells only inside these hours
+          MAX_POSITION_PCT: "35"
+          MAX_EXPOSURE_PCT: "40"
+          DAILY_LOSS_LIMIT: "20"
+          MAX_DRAWDOWN_PCT: "3"
+          DATA_AGE_LIMIT: "20"
+          TRADING_HOURS: "09:30-16:00"
         run: python bot.py --once
 
       - name: Write a status summary (visible on this run's GitHub Actions page)
         if: always()
-        run: python ci_summary.py >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python ci_summary.py >> "$GITHUB_STEP_SUMMARY"
+          { echo; echo "### Audit log"; python audit.py --verify || true; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish dashboard files
         run: |
@@ -62,6 +87,7 @@ jobs:
           git config user.name "trading-bot"
           git config user.email "actions@users.noreply.github.com"
           git add -f state.json docs/state.json docs/index.html docs/chat.html
+          if [ -d audit ]; then git add -f audit/; fi
           git diff --quiet --cached || git commit -m "Update bot state [skip ci]"
           git pull --rebase
           git push
