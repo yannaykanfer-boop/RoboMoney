@@ -197,6 +197,41 @@ even with zero costs its entries matched coin-flip odds. Version B (fixed before
 entirely. Neither is fit for paper or real money as is. Change the rules only for a reason stated in
 advance, and never tune them until a backtest looks good.
 
+## Memecoin veto desk (paper only)
+
+`veto_desk.py` is a separate research tool for brand-new Solana memecoins. It isn't connected to the stock
+bot. It has **no wallet and no keys, and places no orders**: its "book" is a file of pretend positions.
+Before every paper buy it asks one question: how does this coin kill me? Six agents, one threat each,
+and **one veto kills**:
+
+| Agent | Kills a coin when |
+|---|---|
+| **RUG** | mint or freeze authority is open, the top 10 holders (not counting the pool) own over 30%, the LP isn't 95% burned or locked, a dev holds over 3%, or wallets are linked |
+| **SNIPER** | it's under 20 minutes old, or early sniper wallets still hold over 10% |
+| **LIQUIDITY** | liquidity is under $40k or under 8% of FDV, it jumped 20%+ in one scan, there were under 150 trades in the last hour, or 24h volume is over 3x liquidity |
+| **NARRATIVE** | the story on X looks late or paid (needs an X data source) |
+| **COURT** | names the likeliest death, and says BUY only if nobody vetoed |
+| **EXIT GUARD** | re-runs the kill checks on paper positions every 15 seconds, and paper-sells on any kill |
+
+**What it can't check yet counts as a no.** It has no X data, so NARRATIVE can't clear anything, and
+COURT says **PASS to every coin**. That's the prompt's own rule ("PASS is the default"), not a bug. Also not
+checked yet: linked wallets, dev holdings, sniper wallets and LP locks (these need transaction-history
+analysis). The public Solana network also often refuses the top-holder lookup; a free RPC key in
+`SOLANA_RPC_URL` fixes that.
+
+Data: GeckoTerminal (free, no key) and the public Solana RPC.
+
+```bash
+python veto_desk.py --once         # one scan, every verdict
+python veto_desk.py --minutes 30   # keep scanning; prints the coins that got far
+python veto_desk.py --report       # what killed them so far
+```
+
+On GitHub: **Actions → Memecoin veto desk (paper) → Run workflow**. The report is on the run's Summary page.
+
+Be realistic: almost every new memecoin goes to zero, and many are built to trap buyers. This tool can
+avoid some known traps. It can't find winners, and a prompt (Grok's or anyone's) doesn't change that.
+
 ## What this is and isn't
 
 - It's a deterministic rule-based bot, not an LLM deciding trades live —

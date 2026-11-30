@@ -1,0 +1,41 @@
+name: Memecoin veto desk (paper)
+
+# Paper only: scans new Solana memecoins and writes down why each one would kill a buyer. No wallet,
+# no keys, no orders. Results show on the run's Summary page; the full verdict log is attached as an
+# artifact. Nothing is committed to the repo.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to scan (minutes)"
+        default: "20"
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Offline tests
+        run: python -m unittest tests.test_veto_desk
+
+      - name: Scan (paper only)
+        env:
+          MINUTES: ${{ github.event.inputs.minutes || '20' }}
+        run: |
+          python veto_desk.py --minutes "$MINUTES" | tee scan.txt
+          { echo '## Memecoin veto desk (paper only)'; echo '```'; tail -n 40 scan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: veto-desk-verdicts
+          path: memecoin/
