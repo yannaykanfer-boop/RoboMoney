@@ -28,6 +28,17 @@ module.exports = async (req, res) => {
           [k, { held: p.qty > 0, price: p.price, value: p.value, pnl: p.pnl, signal: p.signal }])),
         decisions: latest, decided_at: lastT || null,
         alerts: (s.desk_alerts || []).slice(-3),
+        // Extra detail for the terminal view. Still paper account only.
+        held: Object.fromEntries(Object.entries(s.positions || {}).filter(([, p]) => p.qty > 0)
+          .map(([k, p]) => [k, { entry: p.entry, cost: p.cost }])),
+        history: (s.history || []).map(h => ({ t: h.t, v: h.equity, bh: h.bh })),
+        fills: (s.trades || []).slice(-30),
+        desk: s.desk || null,
+        log: (s.desk_log || []).slice(-60),
+        bh_value: s.bh_value, allocated: s.total_allocated,
+        limits: { stop_loss_pct: s.stop_loss_pct, max_loss: s.max_overall_loss,
+                  max_trades_per_day: s.max_trades_per_day, cooldown_min: s.cooldown_minutes,
+                  crash_block_pct: s.crash_block_pct },
       },
       runs: runs.runs, runsError: runs.error || null,
     });
